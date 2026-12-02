@@ -127,7 +127,7 @@ figure was measured on a desktop). Four pages: PEDAL, PARTS, CIRCUIT and SAVE.*
 
 Download **`kashyyyk-fuzz-...-force-armv7.zip`** (32-bit, Akai Force) or **`kashyyyk-fuzz-...-mpc-aarch64.zip`**
 (64-bit, MPC Key 37 Gen 2) from the
-[Kashyyyk Fuzz release](https://github.com/SureEel/plug-in-collection/releases/tag/kashyyyk-fuzz-v0.3.1).
+[Kashyyyk Fuzz release](https://github.com/SureEel/plug-in-collection/releases/tag/kashyyyk-fuzz-v0.3.2).
 Copy the folder **`sureeel - VST - Kashyyyk Fuzz`** into **`VST2 Plugins`**, switch on the two
 Enhancements settings (MPC OS / Force OS 3.10.1+) and restart. Insert it on a guitar track or input.
 
@@ -151,8 +151,9 @@ Enhancements settings (MPC OS / Force OS 3.10.1+) and restart. Insert it on a gu
 - Q-Links on the PEDAL page: column 1 the pedal knobs, 2 the circuit knobs, 3 the parts, 4 the global
   settings.
 
-This is version 0.3.1 (presets shown on screen, no hiss after silence, a deeper Sag, parts heard more clearly,
-Input Off at its minimum). The Force runs everything at 4x oversampling, so the Octave and Dual families alias a
+This is version 0.3.2 (about 14 % less CPU with the same sound, Octave + LED never silent, Sag right from the
+first moment after a change; 0.3.1: presets shown on screen, no hiss after silence, a deeper Sag, parts heard more
+clearly, Input Off at its minimum). The Force runs everything at 4x oversampling, so the Octave and Dual families alias a
 little more there than on the 64-bit MPC (8x). Details and measurements:
 [plugins/Kashyyyk Fuzz/README.md](plugins/Kashyyyk%20Fuzz/README.md).
 

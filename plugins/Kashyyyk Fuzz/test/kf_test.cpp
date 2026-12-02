@@ -354,7 +354,8 @@ int main(int argc, char** argv)
         bool sane = true; std::vector<float> L; r.run(1.0, riff, &L); for (float v : L) sane = sane && std::isfinite(v);
         check(changedSound >= 4 && globals && wrong == 0 && sane && rms(L, 4410) > 0.01,
               "Random changes the sound (never Input, Output, Guitar Vol, Vol Follow); Undo restores the sound exactly",
-              "sound settings changed " + std::to_string(changedSound) + "; globals kept " + (globals ? "yes" : "NO") + "; '" + pt + "'; after Undo " + std::to_string(wrong) + " differ");
+              "sound settings changed " + std::to_string(changedSound) + "; globals kept " + (globals ? "yes" : "NO") + "; '" + pt + "'; after Undo " + std::to_string(wrong) + " differ; playing " +
+              std::to_string((int)std::lround(db(rms(L, 4410)))) + " dB rms ('" + r.text(kCircuit) + "', Sag " + std::to_string((int)r.p.get(kSag)) + ")");
     }
     // 14. Save: a named preset joins the preset list and comes back after a restart
     {

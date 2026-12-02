@@ -34,6 +34,8 @@ inline const Tables& loadTables()
         std::memcpy(t->estTone, loader::kEstFactors, sizeof t->estTone);
         std::memcpy(t->estCap, loader::kEstFactors + kNumTones, sizeof t->estCap);
         std::memcpy(t->estCoupling, loader::kEstFactors + kNumTones + kNumCaps, sizeof t->estCoupling);
+        static_assert(sizeof(loader::kSagData) == sizeof(t->sagEst), "sag");
+        std::memcpy(t->sagEst, loader::kSagData, sizeof t->sagEst);
     }
     return *t;
 }

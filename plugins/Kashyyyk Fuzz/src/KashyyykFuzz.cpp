@@ -409,7 +409,7 @@ private:
         info.name = "Kashyyyk Fuzz";
         info.vendor = "sureeel";
         info.uniqueId = MPC_FOURCC('S', '5', 'K', 'w');
-        info.version = 301;                 // 0.3.1 (silence stays silent, presets shown on screen, parts voiced, Input Off)
+        info.version = 302;                 // 0.3.2 (lighter on the CPU, Octave + LED never silent, Sag table); 0.3.1: silence stays silent, presets shown, parts voiced
         info.isInstrument = false;
         info.numInputs = 2; info.numOutputs = 2;
         info.latencySamples = kDelay;       // the oversampler; the dry path is delayed to match
@@ -473,7 +473,9 @@ private:
         tell(kTone, 15.0f + 70.0f * rnd());
         tell(kTopology, (float)pickW({0.25f, 0.2f, 0.2f, 0.12f, 0.1f, 0.13f}));
         tell(kStages, (float)pickW({0.35f, 0.45f, 0.2f}));
-        tell(kSag, rnd() < 0.7f ? 25.0f * rnd() : 25.0f + 55.0f * rnd());          // mostly a little, sometimes starved
+        // mostly a little, sometimes starved up to the start of the breakup (0.3.2: 50 % is the knee since the 0.3.1
+        // taper; Random went up to 80 %, deep in the dying zone, and about 1 roll in 25 came out near-silent)
+        tell(kSag, rnd() < 0.7f ? 25.0f * rnd() : 25.0f + 25.0f * rnd());
         tell(kFeedback, rnd() < 0.8f ? 0.0f : 50.0f * rnd());                       // rarely, and never full squeal
         tell(kDualMix, 25.0f + 50.0f * rnd());
         tell(kCoupling, (float)(int)(rnd() * kf::kNumCouplings));

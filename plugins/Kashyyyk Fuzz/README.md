@@ -1,7 +1,25 @@
 # Kashyyyk Fuzz
 
 A modular fuzz pedal for Akai MPC and Force, by Sure Eel. Swap modeled parts on a virtual circuit board; the
-clipping stage can never be bypassed, so every configuration is a fuzz. **Version 0.3.1.**
+clipping stage can never be bypassed, so every configuration is a fuzz. **Version 0.3.2.**
+
+## 0.3.2: lighter on the CPU, no silent combinations
+
+- **About 14 % less CPU, same sound.** The common case of the anti-aliasing (the signal staying inside one cell of a
+  part's curve, about 9 samples in 10) is now a short inline path, Sag evaluates both battery curves behind one test,
+  and the Sag knob's battery voltage is no longer recomputed with a power function on every control tick. Before the
+  fixes below, 108 fixed renders (every family and stage count, Sag, Feedback, carbon comp) were bit-identical to
+  0.3.1. Engine alone on the build PC at 44.1 kHz, three stages: Face 1.77 -> 1.48 %, Octave 4.91 -> 4.18 %, Dual
+  5.25 -> 4.52 %. `test/kf_bench.cpp` prints the table for every family and stage count.
+- **Octave + LED never goes silent.** The LED rectifier needs about 1.8 V; a small input cap or coupling cap kept the
+  preamp under it and the circuit went quiet. The octave's preamp now has a high input impedance (100k, as an
+  Octavia-style preamp) and drives the rectifier directly (no coupling cap in between, as from a phase splitter).
+- **Sag is right from the first moment.** Each combination's breakup points are now measured offline too, so Sag uses
+  them until the background measurement of the exact settings arrives (on the Force that takes a few seconds). Before,
+  that gap used a guess from the transistors alone, which was much harsher and silenced Octave + LED at 30 %. The
+  measurement also narrows each point to 1/16 V (circuits that die within half a volt were placed wrong).
+- **Random** starves the battery up to 50 % Sag (the start of the breakup) instead of 80 %, deep in the dying zone,
+  where about 1 roll in 25 came out near-silent.
 
 ## 0.3.1: fixes from hardware testing
 

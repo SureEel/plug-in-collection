@@ -19,6 +19,14 @@
 #include <cstring>
 #include <memory>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define KF_LIKELY(c) __builtin_expect(!!(c), 1)
+#define KF_NOINLINE __attribute__((noinline))
+#else
+#define KF_LIKELY(c) (c)
+#define KF_NOINLINE
+#endif
+
 namespace kf {
 
 // ---- from Hydra Eel ------------------------------------------------------------------------------------------
@@ -109,9 +117,16 @@ struct Curve
     //   same cell: the curve is linear there, so the mean is its value at the midpoint (no division at all)
     //   neighbouring cells: the rest of the lower cell plus the start of the upper one (small numbers only)
     //   further apart: the antiderivative difference (the step is at least a cell wide, so float is ample)
+    // (0.3.2: the same-cell case - about 9 samples in 10 - stays inline; the rest is out of line, so the hot loop is
+    //  short and the branch is laid out for the common case. Same arithmetic, same output.)
+    inline float same(const Loc& a, const Loc& b) const { return a.i < 0 ? y[0] : y[a.i] + 0.5f * slope[a.i] * (a.d + b.d); }
     inline float adaa(const Loc& a, float x, const Loc& b, float x1) const
     {
-        if (a.i == b.i) return a.i < 0 ? y[0] : y[a.i] + 0.5f * slope[a.i] * (a.d + b.d);
+        if (KF_LIKELY(a.i == b.i)) return same(a, b);
+        return adaaFar(a, x, b, x1);
+    }
+    KF_NOINLINE float adaaFar(const Loc& a, float x, const Loc& b, float x1) const
+    {
         const bool up = a.i > b.i;
         const Loc& hi = up ? a : b; const Loc& lo = up ? b : a;
         const float xh = up ? x : x1, xl = up ? x1 : x;
@@ -204,6 +219,9 @@ struct Tables
     // diode x arrangement at the reference tone stack / input cap / coupling, times a factor for each of those
     float est[kNumTopologies][3][kNumTransistors][kNumDiodes][kArr];
     float estTone[kNumTones], estCap[kNumCaps], estCoupling[kNumCouplings];
+    // 0.3.2: Sag's breakup points (knee, end: sagPoints) measured offline the same way, so Sag is right from the first
+    // sample after a change; the worker still measures the exact combination. 0 = not measured (the vdie guess)
+    float sagEst[kNumTopologies][3][kNumTransistors][kNumDiodes][kArr][2];
 };
 constexpr int kEstTone = kToneTilt, kEstCap = 3, kEstCoupling = 4;      // the reference settings of the estimate
 
@@ -428,8 +446,17 @@ struct Chain
     {
         const Curve& c1 = curve[k][1];
         const Curve::Loc a = c1.loc(x);
-        float y = c1.adaa(a, x, l1[k], x1[k]);
-        if (tv != 1.0f) y = (1.0f - tv) * curve[k][0].adaa(a, x, l1[k], x1[k]) + tv * y;   // (a fresh battery: one curve)
+        float y;
+        if (KF_LIKELY(a.i == l1[k].i))
+        {   // (one test for both battery curves: they share the axis)
+            y = c1.same(a, l1[k]);
+            if (tv != 1.0f) y = (1.0f - tv) * curve[k][0].same(a, l1[k]) + tv * y;   // (a fresh battery: one curve)
+        }
+        else
+        {
+            y = c1.adaaFar(a, x, l1[k], x1[k]);
+            if (tv != 1.0f) y = (1.0f - tv) * curve[k][0].adaaFar(a, x, l1[k], x1[k]) + tv * y;
+        }
         x1[k] = x; l1[k] = a;
         return y;
     }
@@ -447,10 +474,12 @@ struct Chain
         }
         for (int k = 0; k < n; ++k)
         {
-            if (k > 0)
+            // (0.3.2: not into the octave's rectifier - an Octavia drives it straight from the phase splitter; a small
+            //  coupling cap there kept an LED's 1.8 V from ever being reached and the circuit went silent)
+            if (k > 0 && kinds[k] != kSRect)
             {   // the coupling capacitor into this stage
                 const float y = v - hpX[k] + hpA[k] * hpY[k];
-                hpX[k] = v; hpY[k] = std::fabs(y) < 1e-25f ? 0.0f : y; v = hpY[k];
+                hpX[k] = v; hpY[k] = y; v = y;      // (0.3.2: no denormal guard in the loop - the framework turns them off)
             }
             // carbon comp excess noise in the bias network (at the stage input, so the stage amplifies it: hiss in
             // the pauses, grit on the notes)
@@ -525,7 +554,10 @@ struct Core
     }
     float inputR(const Settings& s) const
     {
-        switch (s.topo == kOctave ? -1 : kSequence[s.topo][0])
+        // 0.3.2: the octave's preamp has a high input impedance (the bare transistor stage's few k made a 1.5n input
+        // cap a 20 kHz high-pass, and Octave + LED went silent)
+        if (s.topo == kOctave) return 100000.0f;
+        switch (kSequence[s.topo][0])
         {
             case kSFF: return T->rinFF[s.tr][std::min(kFz - 1, (int)std::lround(s.fuzz * (kFz - 1)))];
             case kSMuff: return T->rinMuff[s.tr][s.di][s.arr];
@@ -542,8 +574,12 @@ struct Core
     float vccFix = -1.0f;                        // a fixed battery (for measuring), -1: Sag decides
     void setVEnd(const Settings& s)
     {
-        (void)s;                                 // (the parts come from the built chains)
         if (sagEndM > 0.0f) { vKnee = sagKneeM; vEnd = sagEndM; return; }
+        {   // 0.3.2: until the worker has measured these parts, the offline measurement (the guess below put the end at
+            // the transistors' own limit - Octave + LED, whose rectifier needs about 8 V, went silent at 30 % Sag)
+            const float* e = T->sagEst[s.topo][s.stages - 1][s.tr][s.di][s.arr];
+            if (e[1] > 0.0f) { vKnee = e[0]; vEnd = e[1]; return; }
+        }
         float vd = kVccMin;
         auto die = [&](int kind, int part) {
             switch (kind) { case kSFF: vd = std::max(vd, T->vdieFF[part]); break; case kSCE: vd = std::max(vd, T->vdieCE[part]); break;
@@ -557,12 +593,17 @@ struct Core
     // half spreads the breakup itself (the bias collapsing, sputter, gating) out to just past where the circuit dies.
     // And a dying battery's internal resistance rises: hard notes pull it down (the splat on the attack) and it
     // recovers as they decay (the sputtery tail) - up to about 1.3 V at full Sag.
+    mutable float mSag = -1.0f, mKnee = -1.0f, mEnd = -1.0f, mBat = 9.0f;   // the knob's battery, kept (no pow per call)
     float vccFor(float sag) const
     {
         if (vccFix > 0.0f) return vccFix;
         sag = std::max(0.0f, std::min(1.0f, sag));
-        const float vbat = sag <= 0.5f ? 9.0f - (9.0f - vKnee) * std::pow(sag * 2.0f, 1.5f)
-                                       : vKnee - (vKnee - vEnd) * (sag - 0.5f) * 2.0f;
+        if (sag != mSag || vKnee != mKnee || vEnd != mEnd)
+        {
+            mBat = sag <= 0.5f ? 9.0f - (9.0f - vKnee) * std::pow(sag * 2.0f, 1.5f) : vKnee - (vKnee - vEnd) * (sag - 0.5f) * 2.0f;
+            mSag = sag; mKnee = vKnee; mEnd = vEnd;
+        }
+        const float vbat = mBat;
         // the droop: a share of the breakup range (so a circuit that dies within half a volt is not choked by it),
         // never past the end point (silicon falls off a cliff just below it)
         const float span = std::max(0.3f, vKnee - vEnd);
@@ -756,16 +797,25 @@ inline bool sagPoints(const Tables* T, double fs, Settings s, float& knee, float
         return 10.0 * std::log10(acc / std::max(1, n) + 1e-30); };
     const double l9 = level(9.0f);
     knee = end = -1.0f;
+    // 0.3.2: a crossing between two 0.5 V steps is narrowed down three times (to 1/16 V): some circuits fall off a
+    // cliff (Octave + OC44 + LED dies within half a volt) and the straight line between the steps put the points wrong
+    auto refine = [&](double vHi, double dHi, double vLo, double dLo, double at) {
+        for (int it = 0; it < 3 && !abort(); ++it)
+        {
+            const double vm = 0.5 * (vHi + vLo), dm = level((float)vm) - l9;
+            if (dm <= at) { vLo = vm; dLo = dm; } else { vHi = vm; dHi = dm; }
+        }
+        return (float)(vHi + (vLo - vHi) * (at - dHi) / std::min(-1e-6, dLo - dHi)); };
     double vPrev = 9.0, dPrev = 0.0;
     for (double v = 8.5; v >= kVccMin - 1e-9; v -= 0.5)
     {
         if (abort()) return false;                 // the parts changed meanwhile: the level match comes first
         const double d = level((float)v) - l9;
-        auto cross = [&](double at) { return (float)(vPrev + (v - vPrev) * (at - dPrev) / std::min(-1e-6, d - dPrev)); };
-        if (knee < 0.0f && d <= -1.5) knee = cross(-1.5);
-        if (d <= -12.0) { end = cross(-12.0); break; }
+        if (knee < 0.0f && d <= -1.5) knee = refine(vPrev, dPrev, v, d, -1.5);
+        if (d <= -12.0) { end = refine(vPrev, dPrev, v, d, -12.0); break; }
         vPrev = v; dPrev = d;
     }
+    if (abort()) return false;
     if (knee < 0.0f) knee = kVccMin + 0.5f;
     if (end < 0.0f) end = kVccMin;
     knee = std::max(knee, end + 0.3f);
