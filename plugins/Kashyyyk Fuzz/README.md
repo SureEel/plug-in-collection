@@ -1,7 +1,33 @@
 # Kashyyyk Fuzz
 
 A modular fuzz pedal for Akai MPC and Force, by Sure Eel. Swap modeled parts on a virtual circuit board; the
-clipping stage can never be bypassed, so every configuration is a fuzz. **Version 0.3.**
+clipping stage can never be bypassed, so every configuration is a fuzz. **Version 0.3.1.**
+
+## 0.3.1: fixes from hardware testing
+
+- **Presets now show on screen.** Loading a preset changed the sound but left the knobs and parts on screen where they
+  were: the plugin set the values without telling the MPC. It now reports every sound setting and asks for a redraw.
+- **No hiss after silence.** Carbon comp noise is now current noise (grit on the notes, nothing in the pauses), and
+  Feedback holds the loop under self-oscillation up to 90 % (it adds resonance to the notes; from 90 % it squeals on
+  its own). Before, carbon comp presets hissed with no input, a hiss that could rise for seconds after playing, and
+  Feedback at 10 - 20 % could howl in silence on the 2 - 3 stage circuits. On every preset the output now dies away
+  after playing and stays silent. (Factory Squeal, at 70 %, no longer squeals by itself.) High-gain circuits still
+  amplify the guitar's own noise floor while it is plugged in, as a real fuzz does; there is no gate.
+- **Input at its minimum is silent** ("Off"); the bottom 6 dB of its travel fade the whole output out.
+- **Sag, a dying battery.** The circuits are now solved down to 2 V (they stopped at 3 V, where only the OC44 Fuzz
+  Face had died). Where each combination breaks up is measured on the engine itself in the background: the first
+  half of the knob goes from a fresh battery to the start of the breakup, the second half spreads the breakup (bias
+  collapsing, sputter, gated decays) to just past where it dies. The battery's internal resistance rises with Sag,
+  so hard notes pull it down (the splat on the attack) and it recovers as they decay. Muff and Op-Amp stages still
+  work at 2 V in the models, so Sag changes them less.
+- **Parts are heard more clearly.** Transistors: their roll-off voiced lower and further apart (dark germanium,
+  bright silicon), the first transistor's gain sets the drive, and the roll-off also follows the diodes (which had
+  rebuilt the top end, so parts sounded alike behind them). Diodes: the clipper sits behind a divider so germanium,
+  silicon and LED clip differently; picking a diode while the arrangement is None switches it to Pair. Coupling also
+  sets the output cap, so it is heard with one stage. Input Cap: with Buffer on, the cap was placed in front of the
+  buffer's 1M, where every cap sounded the same; it now sits between the buffer and the stage.
+- **Switching:** a level boost after a part change fades in; a new circuit family fades in over about 45 ms.
+- CPU of the default sound is unchanged (desktop, best of 5: 0.95 % against 0.97 % for 0.3.0).
 
 ## 0.3: circuit families, stages, Sag, Feedback, presets
 

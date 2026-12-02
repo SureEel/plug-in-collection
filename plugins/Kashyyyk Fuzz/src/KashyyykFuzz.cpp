@@ -102,6 +102,8 @@ kf::Settings fromKey(uint64_t k)
 }
 
 float dbToGain(float dB) { return std::fabs(dB) < 0.005f ? 1.0f : std::pow(10.0f, dB / 20.0f); }
+// Input's bottom 6 dB: a fade of the whole output to silence at -24 dB (the minimum)
+float inputFade(float dB) { if (dB <= -23.95f) return 0.0f; if (dB >= -18.0f) return 1.0f; const float t = (dB + 24.0f) / 6.0f; return t * t; }
 inline float sane(float x) { return std::isfinite(x) ? x : 0.0f; }
 
 constexpr int kDelay = kf::Oversampler4x::kLatency;
@@ -209,7 +211,7 @@ public:
     {
         core_.reset();
         std::memset(dryL_, 0, sizeof dryL_); std::memset(dryR_, 0, sizeof dryR_); dpos_ = 0;
-        gIn_ = dbToGain(get(kInput)); gOut_ = dbToGain(get(kOutput)) ; gWet_ = dbToGain(get(kLevel)); blend_ = get(kBlend) * 0.01f;
+        gIn_ = dbToGain(get(kInput)); gOut_ = dbToGain(get(kOutput)) * inputFade(get(kInput)); gWet_ = dbToGain(get(kLevel)); blend_ = get(kBlend) * 0.01f;
         fuzzSm_ = get(kFuzz) * 0.01f; toneSm_ = get(kTone) * 0.01f; volSm_ = get(kGuitarVol) * 0.1f;
         envFast_ = envSlow_ = 0.0f; capture_ = 0; holdoff_ = 0; peak_ = 0.0f; playDb_ = refDb_.load();
         learning_ = 0; learnN_ = 0;
@@ -218,6 +220,9 @@ public:
         patchChanged_ = nameChanged_ = true; lastBoardD_ = -1;
         sinceShow_ = 0; cpuAcc_ = 0.0; cpuFrames_ = 0;
         lastStatusKey_ = lastVolKey_ = lastCpuKey_ = lastCircuitKey_ = -1;
+        // after a preset or project load (the framework calls reset then): show every sound setting on screen
+        tellAll_ = true; lastDi_ = getInt(kDiodes);
+        { const kf::Settings s0 = settings(); lastTopo_ = s0.topo; lastStages_ = s0.stages; }
         sagSm_ = get(kSag) * 0.01f; fbSm_ = get(kFeedback) * 0.01f; mixSm_ = get(kDualMix) * 0.01f;
         core_.update(settings());
         if (levelDone_.load(std::memory_order_acquire) == levelKey(settings())) core_.trim = core_.trimTarget = levelVal_.load();
@@ -234,8 +239,21 @@ public:
         if (acted(kNextD)) step(kDiodes, kf::kNumDiodes);
         if (acted(kNextC)) step(kInputCap, kf::kNumInputCaps);
         if (acted(kLearn)) { learning_ = (int)(4.0 * fs_); learnN_ = 0; }
-        if (acted(kRandom)) randomize();
-        if (acted(kUndo)) undo();
+        if (tellAll_)
+        {   // a preset load sets the values but the MPC is not told by the framework: tell it each one, then redraw,
+            // so the knobs and parts on screen match the sound
+            tellAll_ = false;
+            for (int k : kSoundParams) notifyHostParameterChanged(k);
+            requestDisplayUpdate();
+            lastDi_ = getInt(kDiodes);
+        }
+        if (acted(kRandom)) { randomize(); lastDi_ = getInt(kDiodes); }
+        if (acted(kUndo)) { undo(); lastDi_ = getInt(kDiodes); }
+        if (getInt(kDiodes) != lastDi_)
+        {   // a diode picked while the arrangement is None would not be heard: put the diodes in (Pair), on screen too
+            lastDi_ = getInt(kDiodes);
+            if (getInt(kDiodeArr) == 3) tell(kDiodeArr, 0.0f);
+        }
         if (acted(kSave)) { if (naming_) confirmName(); else startNaming(); }
         if (acted(kCancel) && naming_) { naming_ = false; nameMsg_ = kNmCancelled; nameChanged_ = true; }
         if (getInt(kNamePos) != lastPos_)
@@ -273,20 +291,32 @@ public:
         const float kv = 1.0f - std::exp(-(float)n / ((autoVol ? 0.3f : 0.03f) * (float)fs_));
         volSm_ += (volTarget - volSm_) * kv;
         kf::Settings s = settings();
+        {   // Sag's range for these parts, once the worker has measured it (until then the offline estimate)
+            const bool have = sagDone_.load(std::memory_order_acquire) == levelKey(s);
+            core_.sagKneeM = have ? sagKnee_.load() : -1.0f; core_.sagEndM = have ? sagEnd_.load() : -1.0f;
+        }
         core_.update(s);
         {   // level match: ask the worker for this combination; take its answer when it is for this combination
             const uint64_t key = levelKey(s);
             if (levelWant_.load(std::memory_order_relaxed) != key)
             {   // a new part or circuit: start at once from the offline estimate (within a few dB), the worker refines it
                 levelWant_.store(key, std::memory_order_release);
-                core_.trim = core_.trimTarget = kf::levelEstimate(&tables(), s);
+                // a cut is taken at once (no burst of the old sound); a boost fades in (~45 ms), so an estimate that is
+                // a little high never jumps out before the worker's measurement arrives
+                const float est = kf::levelEstimate(&tables(), s);
+                if (s.topo != lastTopo_ || s.stages != lastStages_) core_.trim = 0.0f;   // another circuit: fade it in (~45 ms)
+                else if (est < core_.trim) core_.trim = est;
+                lastTopo_ = s.topo; lastStages_ = s.stages;
+                core_.trimTarget = est;
             }
             if (levelDone_.load(std::memory_order_acquire) == key) { core_.trimTarget = levelVal_.load(); leveled_ = true; }
             else leveled_ = false;
         }
 
         // ----- gains: linear ramps across the block -------------------------------------------------------------
-        const float gInT = dbToGain(get(kInput)), gOutT = dbToGain(get(kOutput)), gWetT = dbToGain(get(kLevel)), blT = get(kBlend) * 0.01f;
+        // Input: the bottom 6 dB of its travel also fade the whole output to silence ("Off" at the minimum), since a
+        // fuzz alone keeps a quiet input loud
+        const float gInT = dbToGain(get(kInput)), gOutT = dbToGain(get(kOutput)) * inputFade(get(kInput)), gWetT = dbToGain(get(kLevel)), blT = get(kBlend) * 0.01f;
         const float inv = n > 0 ? 1.0f / (float)n : 0.0f;
         const float dIn = (gInT - gIn_) * inv, dOut = (gOutT - gOut_) * inv, dWet = (gWetT - gWet_) * inv, dBl = (blT - blend_) * inv;
 
@@ -325,6 +355,7 @@ public:
         switch (index)
         {
             case kGuitarVol: std::snprintf(b, sizeof b, "%.1f", (double)plain); out = b; return true;
+            case kInput: if (inputFade(plain) <= 0.0f) { out = "Off"; return true; } std::snprintf(b, sizeof b, "%.1f dB", (double)plain); out = b; return true;
             case kCpu: std::snprintf(b, sizeof b, "CPU %.1f %%", (double)cpuShown_.load()); out = b; return true;
             case kVolNow:
                 if (getInt(kVolFollow) == 1 && get(kGuitarVol) >= 9.95f) std::snprintf(b, sizeof b, "Auto: lower Guitar Vol");
@@ -353,7 +384,7 @@ public:
         }
     }
 
-    bool leveledForTest() const { return leveled_; }
+    bool leveledForTest() const { return leveled_ && sagDone_.load() == levelWant_.load(); }
 
     // the learned full-volume reference is global state: saved with the project, never with a preset
     void saveExtraState(std::vector<uint8_t>& out) override
@@ -378,7 +409,7 @@ private:
         info.name = "Kashyyyk Fuzz";
         info.vendor = "sureeel";
         info.uniqueId = MPC_FOURCC('S', '5', 'K', 'w');
-        info.version = 300;                 // 0.3.0 (circuit families, stages, Sag, Feedback, presets)
+        info.version = 301;                 // 0.3.1 (silence stays silent, presets shown on screen, parts voiced, Input Off)
         info.isInstrument = false;
         info.numInputs = 2; info.numOutputs = 2;
         info.latencySamples = kDelay;       // the oversampler; the dry path is delayed to match
@@ -571,6 +602,19 @@ private:
                 levelDone_.store(want, std::memory_order_release);
                 continue;
             }
+            if (want != 0 && want != sagDone_.load(std::memory_order_acquire))
+            {   // then where Sag breaks this circuit up (measured once, then remembered)
+                float kn = 0.0f, en = 0.0f; int i = 0;
+                for (; i < kCache; ++i) if (sagKeyC_[i] == want) { kn = sagKneeC_[i]; en = sagEndC_[i]; break; }
+                if (i == kCache)
+                {
+                    if (!kf::sagPoints(&tables(), fsW_.load(), fromKey(want), kn, en, [&] { return quit_.load() || levelWant_.load() != want; })) continue;
+                    sagKeyC_[sagNext_] = want; sagKneeC_[sagNext_] = kn; sagEndC_[sagNext_] = en; sagNext_ = (sagNext_ + 1) % kCache;
+                }
+                sagKnee_.store(kn); sagEnd_.store(en);
+                sagDone_.store(want, std::memory_order_release);
+                continue;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
     }
@@ -745,11 +789,16 @@ private:
     std::atomic<double> fsW_{44100.0};
     static constexpr int kCache = 128;
     uint64_t cacheKey_[kCache] = {}; float cacheVal_[kCache] = {}; int cacheNext_ = 0;
+    // Sag's measured range (worker asks / audio thread reads)
+    std::atomic<uint64_t> sagDone_{0};
+    std::atomic<float> sagKnee_{4.0f}, sagEnd_{3.0f};
+    uint64_t sagKeyC_[kCache] = {}; float sagKneeC_[kCache] = {}, sagEndC_[kCache] = {}; int sagNext_ = 0;
     bool leveled_ = true;
     std::atomic<float> vccShown_{9.0f};
     std::atomic<bool> levelShown_{true};
     int lastCircuitKey_ = -1, serialC_ = 0;
     bool btnLast_[kNumParams] = {};
+    bool tellAll_ = true; int lastDi_ = 0, lastTopo_ = -1, lastStages_ = -1;
     // vol follow
     float envFast_ = 0.0f, envSlow_ = 0.0f, envFastA_ = 0.1f, envFastR_ = 0.001f, envSlowA_ = 0.01f, envSlowR_ = 0.0001f;
     float peak_ = 0.0f, playDb_ = kDefaultRefDb;

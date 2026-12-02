@@ -42,10 +42,19 @@ static void ffTables(Tables& T, std::string& rep)
         char line[200];
         std::snprintf(line, sizeof line, "  Fuzz Face %-7s %s Q2 collector trim %6.0f ohm\n", kTransistors[p].name, ok ? "ok  " : "FAIL", ff.Rc2);
         rep += line; if (!ok) ++failures;
-        for (int v = 0; v < kVccN; ++v)
+        // from the fresh battery down: a supply so low the operating point has no solution (OC44 at 2 - 2.5 V, a stage
+        // that already died at 6.2 V) takes the dead curve of the voltage above it
+        for (int v = kVccN - 1; v >= 0; --v)
         {
             ff.vcc = kVccGrid[v];
-            if (!ff.dcPoint()) ++failures;
+            if (!ff.dcPoint())
+            {
+                if (v == kVccN - 1) { ++failures; continue; }
+                for (int a = 0; a < kFz; ++a) for (int b = 0; b < kRsN; ++b) std::copy(T.ff[p][a][b][v + 1], T.ff[p][a][b][v + 1] + kTab, T.ff[p][a][b][v]);
+                char ln[120]; std::snprintf(ln, sizeof ln, "  Fuzz Face %-7s at %.1f V: no operating point (dead) - the %.1f V curve is used\n", kTransistors[p].name, kVccGrid[v], kVccGrid[v + 1]);
+                rep += ln;
+                continue;
+            }
             for (int a = 0; a < kFz; ++a)
                 for (int b = 0; b < kRsN; ++b)
                 {
@@ -94,7 +103,7 @@ static void ceTable(CEStage st, bool germanium, float (*out)[kTab], float& rin, 
     for (int v = 0; v < kVccN; ++v)
     {
         st.vcc = kVccGrid[v];
-        if (!st.dcPoint()) ++failures;
+        if (!st.dcPoint()) { ++failures; std::printf("  DC point failed: stage %s Re %.0f at %.1f V\n", st.q.name, st.Re, kVccGrid[v]); }
         double q0[3]; std::copy(st.dc, st.dc + 3, q0); st.newton(q0, true, 0.0, st.dc[0]);
         double s[3], xp = 0.0;
         sweep(axis, germanium, [&](double x, bool reset) {
@@ -135,8 +144,8 @@ template <class Gain>
 static float dyingVoltage(Gain gain)
 {
     const double g9 = std::fabs(gain(9.0));
-    for (double v = 9.0; v >= 3.0; v -= 0.05) if (std::fabs(gain(v)) < 0.1 * g9) return (float)v;
-    return 3.0f;
+    for (double v = 9.0; v >= kVccGrid[0]; v -= 0.05) if (std::fabs(gain(v)) < 0.1 * g9) return (float)v;
+    return (float)kVccGrid[0];
 }
 static void vdieTables(Tables& T, std::string& rep)
 {
@@ -262,6 +271,7 @@ int main(int argc, char** argv)
     std::fclose(f);
     std::printf("%s", report.c_str());
     { int a = 0, b = 0, c = 0; for (int v = 0; v < kVccN; ++v) { a += failFF[v]; b += failCE[v]; c += failMuff[v]; } std::printf("non-converged: Fuzz Face %d, booster %d, muff %d\n", a, b, c); }
+    for (int v = 0; v < kVccN; ++v) if (failFF[v] || failCE[v] || failMuff[v]) std::printf("  at %.1f V: Fuzz Face %d, booster %d, muff %d\n", kVccGrid[v], failFF[v], failCE[v], failMuff[v]);
     std::printf("non-converged solves: %d\nwrote %s\n", failures, path);
     return failures ? 2 : 0;
 }

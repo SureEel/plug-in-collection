@@ -44,11 +44,12 @@ struct TransistorPart
 // OC44, 2N2613, AC107: germanium, low gain, leaky, soft knee, early top-end roll-off.
 // 2N3904, 2N5088: silicon, higher gain, sharp knee, extended top end.
 inline const TransistorPart kTransistors[] = {
-    {"OC44",   true,   75.0, 5.0, 9.0e-7,  1.05, 180e-6,  7000.0},
-    {"2N2613", true,   95.0, 5.0, 7.0e-7,  1.05, 90e-6,   7500.0},
-    {"AC107",  true,   60.0, 4.0, 5.0e-7,  1.05, 35e-6,   6000.0},
-    {"2N3904", false, 180.0, 2.0, 6.7e-15, 1.0,  1e-9,   18000.0},
-    {"2N5088", false, 450.0, 2.0, 5.9e-15, 1.0,  1e-9,   14000.0},
+    // (0.3.1: the roll-offs voiced lower and further apart, so each part is heard: dark germanium, bright silicon)
+    {"OC44",   true,   75.0, 5.0, 9.0e-7,  1.05, 180e-6,  3200.0},
+    {"2N2613", true,   95.0, 5.0, 7.0e-7,  1.05, 90e-6,   4500.0},
+    {"AC107",  true,   60.0, 4.0, 5.0e-7,  1.05, 35e-6,   2500.0},
+    {"2N3904", false, 180.0, 2.0, 6.7e-15, 1.0,  1e-9,   12000.0},
+    {"2N5088", false, 450.0, 2.0, 5.9e-15, 1.0,  1e-9,    7000.0},
 };
 constexpr int kNumTransistors = 5;
 

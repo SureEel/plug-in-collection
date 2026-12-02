@@ -61,7 +61,8 @@ struct Oversampler4x
     float down(const float* o4) { const float a = s2.down(o4[0], o4[1]), b = s2.down(o4[2], o4[3]); return s1.down(a, b); }
     static constexpr int kLatency = 35;    // base-rate samples
 };
-struct OnePole { float z = 0.0f, a = 0.1f; float lp(float x) { z += (x - z) * a; if (std::fabs(z) < 1e-25f) z = 0.0f; return z; } void reset() { z = 0.0f; } };
+// (0.3.1: no per-sample denormal guard - the framework's process wrapper turns denormals off, host_sim checks it)
+struct OnePole { float z = 0.0f, a = 0.1f; float lp(float x) { z += (x - z) * a; return z; } void reset() { z = 0.0f; } };
 struct DcBlock { float x1 = 0.0f, y1 = 0.0f, r = 0.995f; float run(float x) { float y = x - x1 + r * y1; if (std::fabs(y) < 1e-25f) y = 0.0f; x1 = x; y1 = y; return y; } void reset() { x1 = y1 = 0.0f; } };
 inline float lpCoef(double hz, double sr) { return (float)(1.0 - std::exp(-2.0 * 3.14159265358979 * std::min(hz, 0.45 * sr) / sr)); }
 
@@ -161,10 +162,13 @@ struct Adaa
 };
 
 // ---- table set (generated offline by gen/gen_tables.cpp into kf_tables.inc) ---------------------------------------
-constexpr int kFz = 6, kRsN = 5, kArr = 4, kNumCaps = 4, kNumTones = 5, kVccN = 13;
+constexpr int kFz = 6, kRsN = 5, kArr = 4, kNumCaps = 4, kNumTones = 5, kVccN = 15;
 inline const double kFzGrid[kFz] = {0.0, 0.2, 0.4, 0.6, 0.8, 1.0};
 inline const double kRsGrid[kRsN] = {1000.0, 4000.0, 15000.0, 50000.0, 150000.0};
-inline const double kVccGrid[kVccN] = {3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0};   // the battery, starved (Sag) to fresh
+// the battery, starved (Sag) to fresh. 0.3.1: down to 2 V (it stopped at 3 V, where only the OC44 Fuzz Face had died:
+// every other part still worked, so Sag never reached the sputter). Below 2 V the exact solves stop converging.
+inline const double kVccGrid[kVccN] = {2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0};
+constexpr float kVccMin = 2.0f;
 constexpr double kStageRs = 10000.0;                                    // what a stage sees from the stage before
 constexpr float kFfVmax = 2.0f, kFfX0 = 0.02f, kDiVmax = 10.0f, kDiX0 = 0.3f;
 constexpr float kCeVmax = 10.0f, kCeX0 = 0.02f, kOpVmax = 10000.0f, kOpX0 = 0.05f, kReVmax = 10.0f, kReX0 = 0.05f;
@@ -178,6 +182,7 @@ enum ToneType { kToneMuff = 0, kToneFlat = 1, kToneMid = 2, kToneTilt = 3, kTone
 enum Topology { kFace = 0, kBender = 1, kMuff = 2, kOpAmp = 3, kOctave = 4, kDual = 5 };
 constexpr int kNumTopologies = 6;
 enum StageKind { kSFF = 0, kSCE, kSMuff, kSOp, kSRect };
+constexpr float gClipIn = 0.12f, gClipOut = 1.0f / gClipIn;   // the divider into the diode clipper (0.3.1: tuned so the parts differ)
 constexpr int kNumCouplings = 6;
 inline const double kCouplingF[kNumCouplings] = {10e-9, 47e-9, 100e-9, 1e-6, 10e-6, 100e-6};
 inline const bool kCouplingElectrolytic[kNumCouplings] = {false, false, false, true, true, true};
@@ -243,11 +248,15 @@ struct Chain
     float hpA[5] = {0.999f, 0.999f, 0.999f, 0.999f, 0.999f}, hpX[5] = {}, hpY[5] = {};   // coupling caps (one-pole high-pass)
     float tol[5] = {1, 1, 1, 1, 1};              // carbon comp tolerance (fixed per stage)
     Curve gclip; float gx1 = 0.0f; Curve::Loc gl1;
+    OnePole post; float postG = 1.0f;           // the last transistor's voicing again after the diodes (0.3.1)
     float pre = 1.0f, opGain[5] = {1, 1, 1, 1, 1};
     // feedback: a resonant band-pass from the output back to the first stage
     float fbGain = 0.0f, fbY = 0.0f, bp1 = 0.0f, bp2 = 0.0f, bpF = 0.05f, bpQ = 0.3f;
-    // carbon comp noise
+    // carbon comp noise: excess (current) noise, so it follows the playing and dies with it (no hiss in silence)
     bool carbon = false; uint32_t rng = 0x1234567u;
+    float sigEnv = 0.0f, sigA = 0.01f, sigR = 0.0001f;
+    // the largest small-signal gain around the loop (for Feedback: no self-oscillation below 90 %)
+    float loopGain = 1.0f;
     // the starved supply: the grid cell and the weight within it
     int j0 = kVccN - 2, j0Built = -1; float tv = 1.0f;
     float fuzzBuilt = -1.0f, rsBuilt = -1.0f;
@@ -268,13 +277,14 @@ struct Chain
         bpF = (float)(2.0 * std::sin(0.5 * w)); bpQ = 1.0f / 3.0f;
         // carbon comp: +/-10 % parts (fixed per stage, as on one board); metal film is exact
         for (int k = 0; k < 5; ++k) { static const float off[5] = {1.11f, 0.89f, 1.09f, 0.92f, 1.12f}; tol[k] = off[k]; }
+        sigA = (float)(1.0 - std::exp(-1.0 / (0.001 * fs4))); sigR = (float)(1.0 - std::exp(-1.0 / (0.2 * fs4)));
         reset();
     }
     void resync(int k) { l1[k] = curve[k][1].loc(x1[k]); }      // (the axis may have changed with the stage kind)
     void reset()
     {
         for (int k = 0; k < 5; ++k) { top[k].reset(); opLp[k].reset(); hpX[k] = hpY[k] = 0.0f; x1[k] = 0.0f; }
-        fbY = bp1 = bp2 = 0.0f;
+        fbY = bp1 = bp2 = 0.0f; sigEnv = 0.0f; post.reset();
         for (int k = 0; k < n; ++k) resync(k);
         gx1 = 0.0f; gl1 = gclip.loc(0.0f);
     }
@@ -354,13 +364,23 @@ struct Chain
         }
         if (parts || knobs)
         {
-            for (int k = 0; k < n; ++k) top[k].a = lpCoef(kinds[k] == kSOp ? 20000.0 : (kinds[k] == kSRect ? 20000.0 : kTransistors[part[k]].topHz), fs4);
+            // (the octave's preamp stays full range: a dark part there starves the rectifier and an LED goes silent)
+            const bool octPre = n > 1 && kinds[1] == kSRect;
+            for (int k = 0; k < n; ++k) top[k].a = lpCoef(kinds[k] == kSOp || kinds[k] == kSRect || (octPre && k == 0) ? 20000.0 : kTransistors[part[k]].topHz, fs4);
+            // the diodes to ground clip hard and rebuild the top end the transistor had rolled off, so every part
+            // sounded alike behind them: the last transistor stage's roll-off follows the clipper too
+            int lastQ = -1; for (int k = 0; k < n; ++k) if (kinds[k] != kSOp && kinds[k] != kSRect) lastQ = k;
+            post.a = lastQ >= 0 ? lpCoef(1.3 * kTransistors[part[lastQ]].topHz, fs4) : 1.0f;
+            postG = post.a * gClipOut;
             // the fuzz: the Fuzz pot where there is a Fuzz Face; otherwise the drive into the first stage
             // (an op-amp path takes the fuzz as the first op-amp's gain instead)
             // (an octave: its preamp drives the rectifier hard, as in an Octavia: a fixed +18 dB, so the rectifier
             // conducts whatever the diode - an LED needs about 1.8 V)
             const bool octave = n > 1 && kinds[1] == kSRect;
             pre = octave ? 7.94f : ((hasFF || kinds[0] == kSOp) ? 1.0f : std::pow(10.0f, (-12.0f + 36.0f * s.fuzz) / 20.0f));
+            // 0.3.1: the first transistor's gain sets how hard the circuit is driven (the feedback in the solved stage
+            // evens hFE out more than players hear it): AC107 (60) about -5 dB, 2N5088 (450) about +6 dB around hFE 150
+            if (!octave && kinds[0] != kSOp) pre *= (float)std::pow(kTransistors[part[0]].beta / 150.0, 0.65);
             int firstOp = -1; for (int k = 0; k < n && firstOp < 0; ++k) if (kinds[k] == kSOp) firstOp = k;
             for (int k = 0; k < n; ++k)
             {
@@ -376,7 +396,25 @@ struct Chain
         const float a = (float)std::exp(-2.0 * 3.14159265358979 * fc / fs4);
         for (int k = 0; k < 5; ++k) hpA[k] = a;
         carbon = s.resistors == 1;
-        fbGain = 2.5f * std::pow(std::max(0.0f, s.feedback), 1.5f);
+        // Feedback. The loop's small-signal gain (each stage's steepest slope, times its drive) decides when the
+        // circuit howls on its own. Below 90 % the loop is held under that point, so silence stays silent (it
+        // still adds resonance to the notes); from 90 % to 100 % it rises past it into the free squeal.
+        const float fb = std::max(0.0f, std::min(1.0f, s.feedback));
+        loopGain = fb > 0.0f ? smallSignalGain() : 1.0f;
+        const float lMax = fb < 0.9f ? 0.7f : 0.7f + (fb - 0.9f) * 23.0f;          // 0.7 -> 3.0 across the top 10 %
+        fbGain = fb <= 0.0f ? 0.0f : (fb < 0.9f ? std::min(2.5f * std::pow(fb, 1.5f), lMax / loopGain) : lMax / loopGain);
+    }
+    float smallSignalGain() const
+    {
+        float g = 1.0f;
+        for (int k = 0; k < n; ++k)
+        {
+            float m = 0.0f;
+            for (int side = 0; side < 2; ++side) for (int i = 0; i + 1 < kTab; ++i) m = std::max(m, std::fabs(curve[k][side].slope[i]));
+            g *= m * opGain[k] * (carbon ? tol[k] : 1.0f);
+        }
+        if (groundClip) { float m = 0.0f; for (int i = 0; i + 1 < kTab; ++i) m = std::max(m, std::fabs(gclip.slope[i])); g *= m; }
+        return std::max(1e-3f, g);
     }
     // the battery moved (control rate): a new weight; the curves are rebuilt only when it crosses into another cell
     void moveVcc(float vcc, const Settings& s, double Rs)
@@ -399,6 +437,14 @@ struct Chain
     inline float run(float x)
     {
         float v = x * pre + fbY;
+        float cn = 0.0f;                         // carbon noise amount: follows the playing (0 in silence)
+        if (carbon)
+        {
+            const float a = std::fabs(x);
+            sigEnv += (a - sigEnv) * (a > sigEnv ? sigA : sigR);
+            cn = std::min(1.0f, sigEnv * 300.0f);
+            if (cn < 1e-4f) cn = 0.0f;
+        }
         for (int k = 0; k < n; ++k)
         {
             if (k > 0)
@@ -408,20 +454,24 @@ struct Chain
             }
             // carbon comp excess noise in the bias network (at the stage input, so the stage amplifies it: hiss in
             // the pauses, grit on the notes)
-            if (carbon) v += noise() * (3e-5f + 2e-3f * std::fabs(v));
+            if (cn > 0.0f) v += noise() * cn * (3e-5f + 1e-2f * std::fabs(v));
             float in = v * opGain[k];
             if (kinds[k] == kSOp) in = opLp[k].lp(in);
             if (carbon) in *= tol[k];
             float y = stage(k, in);
             y = top[k].lp(y);
-            if (carbon) y += noise() * (1e-4f + 1.2e-2f * std::fabs(y));    // excess noise: rises with the current (signal)
+            if (cn > 0.0f) y += noise() * cn * (1e-4f + 6e-2f * std::fabs(y));    // excess noise: rises with the current (signal)
             v = y;
         }
         if (groundClip)
-        {
-            const Curve::Loc a = gclip.loc(v);
-            const float y = gclip.adaa(a, v, gl1, gx1);
-            gx1 = v; gl1 = a; v = y;
+        {   // the clipper sits behind a divider (the stage's collector resistor into the diodes), so the diodes'
+            // different drops are heard: germanium clips the swing hard, silicon less, an LED only the peaks
+            const float u = v * gClipIn;
+            const Curve::Loc a = gclip.loc(u);
+            const float y = gclip.adaa(a, u, gl1, gx1);
+            gx1 = u; gl1 = a;
+            post.z += y * postG - post.z * post.a;    // (the clipper's divider undone inside the roll-off: one multiply less;
+            v = post.z;                                //  no denormal guard needed: the framework turns denormals off)
         }
         if (fbGain > 0.0f)
         {   // the feedback: a state-variable band-pass on the output, fed into the first stage next sample
@@ -442,7 +492,7 @@ struct Core
     Iir gfilt, tfilt;
     Oversampler4x os;
     Chain A, B;
-    DcBlock outHp;
+    DcBlock outHp, capHp;                       // capHp: the input cap after a buffer (r = 1: not in use)
     OnePole tiltLp;
     float trim = 1.0f, trimTarget = 1.0f;
     bool dual = false, os8 = false;
@@ -470,7 +520,7 @@ struct Core
     }
     void reset()
     {
-        os.reset(); gfilt.reset(); tfilt.reset(); outHp.reset(); tiltLp.reset(); A.reset(); B.reset();
+        os.reset(); gfilt.reset(); tfilt.reset(); outHp.reset(); capHp.reset(); tiltLp.reset(); A.reset(); B.reset();
         env = 0.0f; ctl = 0; limEnv = 0.0f;
     }
     float inputR(const Settings& s) const
@@ -487,23 +537,37 @@ struct Core
     // give up stops working (vdie, measured offline per part), so the whole travel is usable whatever the parts: the
     // first half is subtle (sag^1.8), the sputter - a level-dependent gate, quiet notes first - arrives near the top.
     // Loud notes also pull the battery down a little (droop).
-    float vEnd = 3.0f;
+    float vEnd = 3.0f, vKnee = 4.0f;
+    float sagKneeM = -1.0f, sagEndM = -1.0f;     // the measured breakup points for these parts (sagPoints), -1: not yet
+    float vccFix = -1.0f;                        // a fixed battery (for measuring), -1: Sag decides
     void setVEnd(const Settings& s)
     {
-        float vd = 3.0f;
+        (void)s;                                 // (the parts come from the built chains)
+        if (sagEndM > 0.0f) { vKnee = sagKneeM; vEnd = sagEndM; return; }
+        float vd = kVccMin;
         auto die = [&](int kind, int part) {
             switch (kind) { case kSFF: vd = std::max(vd, T->vdieFF[part]); break; case kSCE: vd = std::max(vd, T->vdieCE[part]); break;
                             case kSMuff: vd = std::max(vd, T->vdieMuff[part]); break; default: break; } };
         for (int k = 0; k < A.n; ++k) die(A.kinds[k], A.part[k]);
         if (dual) for (int k = 0; k < B.n; ++k) die(B.kinds[k], B.part[k]);
-        vEnd = std::max(3.0f, std::min(8.0f, vd + 0.15f));     // just above it: hard notes still break through
+        vEnd = std::max(kVccMin, std::min(8.0f, vd + 0.1f));      // just above it: hard notes still break through
+        vKnee = std::min(8.5f, vEnd + 1.3f);                       // where the breakup starts
     }
+    // 0.3.1 taper: the first half of the knob takes the battery from fresh down to the start of the breakup; the second
+    // half spreads the breakup itself (the bias collapsing, sputter, gating) out to just past where the circuit dies.
+    // And a dying battery's internal resistance rises: hard notes pull it down (the splat on the attack) and it
+    // recovers as they decay (the sputtery tail) - up to about 1.3 V at full Sag.
     float vccFor(float sag) const
     {
+        if (vccFix > 0.0f) return vccFix;
         sag = std::max(0.0f, std::min(1.0f, sag));
-        const float vbat = 9.0f - (9.0f - vEnd) * std::pow(sag, 1.8f);
-        const float droop = 0.3f * sag * std::min(1.0f, env * 6.0f);
-        return std::max(3.0f, std::min(9.0f, vbat - droop));
+        const float vbat = sag <= 0.5f ? 9.0f - (9.0f - vKnee) * std::pow(sag * 2.0f, 1.5f)
+                                       : vKnee - (vKnee - vEnd) * (sag - 0.5f) * 2.0f;
+        // the droop: a share of the breakup range (so a circuit that dies within half a volt is not choked by it),
+        // never past the end point (silicon falls off a cliff just below it)
+        const float span = std::max(0.3f, vKnee - vEnd);
+        const float droop = (0.15f * sag + 0.35f * sag * sag) * span * std::min(1.0f, env * 6.0f);
+        return std::max(std::max(kVccMin, vEnd), std::min(9.0f, vbat - droop));
     }
     // once per block
     void update(const Settings& s)
@@ -532,10 +596,20 @@ struct Core
         const float rin = s.buffer ? 1e6f : inputR(s);            // a buffer's input loads the guitar with about 1M
         if (topoChange || s.tr != cTr || s.cap != cCap || std::fabs(s.guitarVol - cGv) > 1e-4f || s.levelFromPot != cLvl || std::fabs(rin - cRin) > 1.0f || s.buffer != cBuf)
         {
-            guitar.design(gfilt, s.guitarVol, kInputCaps[s.cap], rin, RsNow, s.levelFromPot, fs);
+            // With a buffer the input cap sits between the buffer's low output and the stage (0.3.0 put it in front of
+            // the buffer's 1M, where every cap sounded the same): the guitar sees 1M, the cap sees the stage.
+            guitar.design(gfilt, s.guitarVol, s.buffer ? 100e-6 : kInputCaps[s.cap], rin, RsNow, s.levelFromPot, fs);
+            const double rStage = inputR(s) + kRsGrid[0];
+            capHp.r = s.buffer ? (float)std::exp(-1.0 / (kInputCaps[s.cap] * rStage * fs)) : 1.0f;
             cTr = s.tr; cCap = s.cap; cGv = s.guitarVol; cLvl = s.levelFromPot; cRin = rin; cBuf = s.buffer;
         }
         if (s.tone != cTone || std::fabs(s.toneKnob - cTk) > 1e-4f) { designTone(s.tone, s.toneKnob); cTone = s.tone; cTk = s.toneKnob; }
+        {   // the output coupling cap is the Coupling choice too (so it is heard with one stage as well): a film cap
+            // thins the bass like the caps between stages; an electrolytic leaves the 32 Hz of the Level pot
+            const double C = kCouplingF[s.coupling] * (kCouplingElectrolytic[s.coupling] ? 1.2 : 1.0);
+            const double fc = std::max(32.0, 1.0 / (2.0 * 3.14159265358979 * C * 100000.0));   // into the 100k side of the Level pot
+            outHp.r = (float)std::exp(-2.0 * 3.14159265358979 * fc / fs);
+        }
     }
     void designTone(int type, float t)
     {
@@ -560,24 +634,30 @@ struct Core
 
     inline float process(float x)
     {
-        const float g = (float)gfilt.run(x);
+        float g = (float)gfilt.run(x);
+        if (now.buffer) g = capHp.run(g);
         float o8[8];
         const int m = os8 ? 8 : 4;
         if (os8) os.up8(g, o8); else os.up(g, o8);
         // the level match is applied at the circuit's output, before the downsampler and the tone stack, so their
         // filters only ever hold levelled signal (a switch never boosts the tail of the previous circuit)
         trim += (trimTarget - trim) * 0.0005f;          // (moves smoothly, about 50 ms; jumps on a switch)
+        const bool sagging = now.sag > 0.0f || vccLast < 9.0f;     // (the droop envelope is only needed with Sag)
+        if (!sagging) env = 0.0f;
         for (int q = 0; q < m; ++q)
         {
             float& v = o8[q];
-            const float a = std::fabs(v);
-            env += (a - env) * (a > env ? envA : envR);
-            if ((now.sag > 0.0f || vccLast < 9.0f) && (++ctl & 15) == 0)
-            {   // the supply droops with the playing level (control rate: a new blend weight, no rebuild)
-                const float vcc = vccFor(now.sag);
-                vccLast = vcc;
-                A.moveVcc(vcc, now, RsNow);
-                if (dual) B.moveVcc(vcc, now, RsNow);
+            if (sagging)
+            {
+                const float a = std::fabs(v);
+                env += (a - env) * (a > env ? envA : envR);
+                if ((++ctl & 15) == 0)
+                {   // the supply droops with the playing level (control rate: a new blend weight, no rebuild)
+                    const float vcc = vccFor(now.sag);
+                    vccLast = vcc;
+                    A.moveVcc(vcc, now, RsNow);
+                    if (dual) B.moveVcc(vcc, now, RsNow);
+                }
             }
             float y = A.run(v);
             if (dual) y = (1.0f - now.dualMix) * y + now.dualMix * B.run(v);
@@ -657,6 +737,39 @@ inline float calibrate(const Tables* T, double fs, Settings s)
         sumDb += 20.0 * std::log10(std::max(1e-9, std::sqrt(acc / std::max(1, n))));
     }
     return (float)std::pow(10.0, (-20.0 - sumDb / 4.0) / 20.0);
+}
+
+// Sag's range for these parts (0.3.1), measured on the engine itself with single notes ringing out: the knee is the
+// highest battery where they have lost 1.5 dB (the breakup starts), the end where they have lost 12 dB (quiet notes and
+// the decays gate and sputter, hard notes still spit through). A circuit that still works at the bottom of the tables
+// (2 V) ends there.
+template <class Abort>
+inline bool sagPoints(const Tables* T, double fs, Settings s, float& knee, float& end, Abort abort)
+{
+    s.fuzz = 0.7f; s.toneKnob = 0.5f; s.guitarVol = 1.0f; s.sag = 0.0f; s.feedback = 0.0f; s.levelFromPot = true;
+    const int N = (int)(0.3 * fs);
+    auto level = [&](float vcc) {
+        std::unique_ptr<Core> cp(new Core()); Core& c = *cp;
+        c.prepare(fs, T); c.vccFix = vcc; c.update(s); c.trim = c.trimTarget = 1.0f; c.limit = false;
+        double acc = 0.0; int n = 0;
+        for (int i = 0; i < N; ++i) { const float y = c.process(refLine(i, fs) * 0.8f + refPluck(i, fs) * 0.5f); if (i > N / 6) { acc += (double)y * y; ++n; } }
+        return 10.0 * std::log10(acc / std::max(1, n) + 1e-30); };
+    const double l9 = level(9.0f);
+    knee = end = -1.0f;
+    double vPrev = 9.0, dPrev = 0.0;
+    for (double v = 8.5; v >= kVccMin - 1e-9; v -= 0.5)
+    {
+        if (abort()) return false;                 // the parts changed meanwhile: the level match comes first
+        const double d = level((float)v) - l9;
+        auto cross = [&](double at) { return (float)(vPrev + (v - vPrev) * (at - dPrev) / std::min(-1e-6, d - dPrev)); };
+        if (knee < 0.0f && d <= -1.5) knee = cross(-1.5);
+        if (d <= -12.0) { end = cross(-12.0); break; }
+        vPrev = v; dPrev = d;
+    }
+    if (knee < 0.0f) knee = kVccMin + 0.5f;
+    if (end < 0.0f) end = kVccMin;
+    knee = std::max(knee, end + 0.3f);
+    return true;
 }
 
 } // namespace kf

@@ -127,7 +127,7 @@ figure was measured on a desktop). Four pages: PEDAL, PARTS, CIRCUIT and SAVE.*
 
 Download **`kashyyyk-fuzz-...-force-armv7.zip`** (32-bit, Akai Force) or **`kashyyyk-fuzz-...-mpc-aarch64.zip`**
 (64-bit, MPC Key 37 Gen 2) from the
-[Kashyyyk Fuzz release](https://github.com/SureEel/plug-in-collection/releases/tag/kashyyyk-fuzz-v0.3.0).
+[Kashyyyk Fuzz release](https://github.com/SureEel/plug-in-collection/releases/tag/kashyyyk-fuzz-v0.3.1).
 Copy the folder **`sureeel - VST - Kashyyyk Fuzz`** into **`VST2 Plugins`**, switch on the two
 Enhancements settings (MPC OS / Force OS 3.10.1+) and restart. Insert it on a guitar track or input.
 
@@ -140,8 +140,10 @@ Enhancements settings (MPC OS / Force OS 3.10.1+) and restart. Insert it on a gu
 | CIRCUIT | the family (Face, Bender, Muff, Op-Amp, Octave, Dual) with 1-3 stages and Dual Mix; Q2 for the later stages; coupling caps; metal film or carbon comp resistors; Buffer |
 | SAVE | Random, Undo, and naming your own presets |
 
-- **Sag** lowers the battery from 9 V to just above where the chosen circuit stops working (a leaky OC44
-  Fuzz Face really does give up at about 6.2 V). Quiet notes sputter and gate first.
+- **Sag** is a dying battery: the first half of the knob takes it from 9 V to where the chosen circuit starts
+  to break up (measured on the circuit itself), the second half through the sputter to just past where it dies
+  (a leaky OC44 Fuzz Face really does give up at about 6.2 V). Hard notes pull the battery down and it recovers
+  as they decay.
 - **Level matching:** changing a part or circuit keeps the volume roughly even; an offline estimate applies
   at once and a background measurement refines it.
 - **29 factory presets** inspired by classic fuzzes (Fuzz Face, Tone Bender, Big Muff, Super-Fuzz, Octavia,
@@ -149,7 +151,8 @@ Enhancements settings (MPC OS / Force OS 3.10.1+) and restart. Insert it on a gu
 - Q-Links on the PEDAL page: column 1 the pedal knobs, 2 the circuit knobs, 3 the parts, 4 the global
   settings.
 
-This is version 0.3: the Force runs everything at 4x oversampling, so the Octave and Dual families alias a
+This is version 0.3.1 (presets shown on screen, no hiss after silence, a deeper Sag, parts heard more clearly,
+Input Off at its minimum). The Force runs everything at 4x oversampling, so the Octave and Dual families alias a
 little more there than on the 64-bit MPC (8x). Details and measurements:
 [plugins/Kashyyyk Fuzz/README.md](plugins/Kashyyyk%20Fuzz/README.md).
 
